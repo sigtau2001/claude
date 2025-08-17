@@ -32,10 +32,6 @@ const PreMarketScreener = () => {
     polygon: {
       key: 'HT06azpQg5tgcIOuEnbBRCo4gpTA1pKy',
       baseUrl: 'https://api.polygon.io'
-    },
-    gemini: {
-      key: 'AIzaSyCO3v3rm6K2K5iIqCDRtHCNDtu0wKkNlIM'
-      // Note: This appears to be a Google API key, may need different implementation
     }
   };
 
@@ -119,8 +115,9 @@ const PreMarketScreener = () => {
   // Alpaca API Functions
   const fetchAlpacaQuote = async (symbol) => {
     try {
-      const response = await fetch(
-        `${API_CONFIG.alpaca.dataUrl}/v2/stocks/${symbol}/quotes/latest?asof=${new Date().toISOString()}`,
+      // 1. Get latest quote
+      const quoteResponse = await fetch(
+        `${API_CONFIG.alpaca.dataUrl}/v2/stocks/${symbol}/quotes/latest`,
         {
           headers: {
             'APCA-API-KEY-ID': API_CONFIG.alpaca.key,
@@ -128,7 +125,46 @@ const PreMarketScreener = () => {
           }
         }
       );
-      return await response.json();
+      const quoteData = await quoteResponse.json();
+
+      if (!quoteResponse.ok) {
+        console.error(`Alpaca API error (quote) for ${symbol}:`, quoteData);
+        return null;
+      }
+
+      const currentPrice = quoteData.quote.ap;
+
+      // 2. Get previous day's bar for previous close
+      const yesterday = new Date();
+      yesterday.setDate(yesterday.getDate() - 1);
+      const yesterdayStr = yesterday.toISOString().split('T')[0];
+
+      const barResponse = await fetch(
+        `${API_CONFIG.alpaca.dataUrl}/v2/stocks/${symbol}/bars?timeframe=1Day&start=${yesterdayStr}&end=${yesterdayStr}&limit=1`,
+        {
+          headers: {
+            'APCA-API-KEY-ID': API_CONFIG.alpaca.key,
+            'APCA-API-SECRET-KEY': API_CONFIG.alpaca.secret
+          }
+        }
+      );
+      const barData = await barResponse.json();
+
+      if (!barResponse.ok || !barData.bars || barData.bars.length === 0) {
+        console.error(`Alpaca API error (bars) for ${symbol}:`, barData);
+        return null;
+      }
+
+      const previousClose = barData.bars[0].c;
+
+      return {
+        current: currentPrice,
+        previousClose: previousClose,
+        change: currentPrice - previousClose,
+        changePercent: ((currentPrice - previousClose) / previousClose) * 100,
+        volume: quoteData.quote.as // Ask size as volume
+      };
+
     } catch (error) {
       console.error(`Error fetching Alpaca quote for ${symbol}:`, error);
       return null;
@@ -142,7 +178,11 @@ const PreMarketScreener = () => {
         `${API_CONFIG.polygon.baseUrl}/v2/snapshot/locale/us/markets/stocks/tickers/${symbol}?apikey=${API_CONFIG.polygon.key}`
       );
       const data = await response.json();
-      const ticker = data.results;
+      const ticker = data.ticker;
+      if (!ticker) {
+        console.error(`Polygon API error for ${symbol}:`, data);
+        return null;
+      }
       return {
         current: ticker.day.c, // Current price
         previousClose: ticker.prevDay.c, // Previous close
@@ -268,14 +308,14 @@ const PreMarketScreener = () => {
             preMarketPrice: quote.current,
             previousClose: quote.previousClose,
             gapPercent,
-            preMarketVolume: quote.volume || Math.floor(Math.random() * 2000000) + 500000, // Use real volume if available
-            avgVolume: Math.floor(Math.random() * 800000) + 200000, // Mock avg volume
+            preMarketVolume: quote.volume || 0, // Use real volume if available, otherwise 0
+            avgVolume: 500000, // Placeholder: ideally, this would be fetched from an API
             volumeRatio: 0,
             momentumScore: 0,
             catalyst: 'Market Movement'
           };
           
-          stock.volumeRatio = stock.preMarketVolume / stock.avgVolume;
+          stock.volumeRatio = stock.avgVolume > 0 ? stock.preMarketVolume / stock.avgVolume : 0;
           stock.momentumScore = calculateMomentumScore(stock);
           
           if (stock.gapPercent >= filters.targetGrowth) {
